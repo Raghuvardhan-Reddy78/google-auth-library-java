@@ -47,8 +47,6 @@ import com.google.common.base.Strings;
 import com.google.common.io.BaseEncoding;
 import com.google.common.io.ByteStreams;
 import java.io.ByteArrayInputStream;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -57,6 +55,13 @@ import java.io.StringReader;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyFactory;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
@@ -128,6 +133,10 @@ public class OAuth2Utils {
   public static final Set<Integer> TOKEN_ENDPOINT_RETRYABLE_STATUS_CODES =
       new HashSet<>(Arrays.asList(500, 503, 408, 429));
 
+  // Credentials written to disk hold long lived secrets and must not be readable by other users.
+  private static final Set<PosixFilePermission> OWNER_ONLY_PERMISSIONS =
+      PosixFilePermissions.fromString("rw-------");
+
   static class DefaultHttpTransportFactory implements HttpTransportFactory {
 
     @Override
@@ -175,16 +184,32 @@ public class OAuth2Utils {
   /**
    * Saves the end user credentials into the given file path.
    *
+   * <p>The file is restricted to the owner before anything is written to it, so that the
+   * credentials it holds are not left readable by other users of the machine.
+   *
    * @param credentials InputStream containing user credentials in JSON format
    * @param filePath Path to file where to store the credentials
    * @throws IOException An error saving the credentials.
    */
   static void writeInputStreamToFile(InputStream credentials, String filePath) throws IOException {
-    final OutputStream outputStream = new FileOutputStream(new File(filePath));
-    try {
+    Path path = Paths.get(filePath);
+    if (path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+      try {
+        // Creating the file with the permissions leaves no window in which it exists with the
+        // default ones. They are ignored for a file that already exists, so that case is handled
+        // by the catch below.
+        Files.createFile(path, PosixFilePermissions.asFileAttribute(OWNER_ONLY_PERMISSIONS));
+      } catch (FileAlreadyExistsException e) {
+        Files.setPosixFilePermissions(path, OWNER_ONLY_PERMISSIONS);
+      }
+    }
+    try (OutputStream outputStream =
+        Files.newOutputStream(
+            path,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.TRUNCATE_EXISTING)) {
       ByteStreams.copy(credentials, outputStream);
-    } finally {
-      outputStream.close();
     }
   }
 

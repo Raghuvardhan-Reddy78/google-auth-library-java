@@ -32,10 +32,20 @@
 package com.google.auth.oauth2;
 
 import static com.google.auth.oauth2.OAuth2Utils.generateBasicAuthHeader;
+import static com.google.auth.oauth2.OAuth2Utils.writeInputStreamToFile;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Tests for {@link OAuth2Utils}. */
 class OAuth2UtilsTest {
@@ -97,5 +107,34 @@ class OAuth2UtilsTest {
         () -> {
           generateBasicAuthHeader(username, password);
         });
+  }
+
+  @Test
+  void writeInputStreamToFile_newFile_isReadableByOwnerOnly(@TempDir Path tempDir)
+      throws IOException {
+    assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+    Path file = tempDir.resolve("credentials.json");
+
+    writeInputStreamToFile(
+        new ByteArrayInputStream("credentials".getBytes(StandardCharsets.UTF_8)), file.toString());
+
+    assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+    assertEquals("credentials", new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+  }
+
+  @Test
+  void writeInputStreamToFile_existingFile_isReadableByOwnerOnly(@TempDir Path tempDir)
+      throws IOException {
+    assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+    Path file = tempDir.resolve("credentials.json");
+    Files.createFile(
+        file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-rw-rw-")));
+    Files.write(file, "stale and longer than the new contents".getBytes(StandardCharsets.UTF_8));
+
+    writeInputStreamToFile(
+        new ByteArrayInputStream("credentials".getBytes(StandardCharsets.UTF_8)), file.toString());
+
+    assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+    assertEquals("credentials", new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
   }
 }
