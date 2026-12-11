@@ -69,7 +69,14 @@ class Slf4jLoggingHelpers {
             "signedBlob",
             "authorization",
             "subject_token",
-            "id_token"));
+            // RFC 8693 delegation token sent by StsRequestHandler alongside `subject_token`.
+            "actor_token",
+            "id_token",
+            // Authorization code and PKCE verifier sent by UserAuthorizer when redeeming a code.
+            "code",
+            "code_verifier",
+            // Serialized Tink keyset returned by STS for client side credential access boundaries.
+            "access_boundary_session_key"));
   }
 
   static void logRequest(HttpRequest request, LoggerProvider loggerProvider, String message) {

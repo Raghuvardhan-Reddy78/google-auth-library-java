@@ -62,6 +62,7 @@ import com.google.auth.oauth2.ComputeEngineCredentialsTest.MockMetadataServerTra
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import java.io.IOException;
+import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -742,6 +743,150 @@ class LoggingTest {
       assertFalse(
           requestPayload.contains("\"delegates\":null"),
           "Payload should be properly serialized from JsonHttpContent");
+    } finally {
+      logbackLogger.setLevel(previousLevel);
+      testAppender.stop();
+    }
+  }
+
+  @Test
+  void stsRequestHandler_exchangeToken_masksActorTokenAndSessionKey() throws IOException {
+    Logger logger = LoggerFactory.getLogger(StsRequestHandler.class);
+    ch.qos.logback.classic.Logger logbackLogger = (ch.qos.logback.classic.Logger) logger;
+    ch.qos.logback.classic.Level previousLevel = logbackLogger.getLevel();
+    logbackLogger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+
+    TestAppender testAppender = new TestAppender();
+    testAppender.start();
+    logbackLogger.addAppender(testAppender);
+
+    try {
+      MockStsTransport transport = new MockStsTransport();
+      transport.setReturnAccessBoundarySessionKey(true);
+
+      StsTokenExchangeRequest tokenRequest =
+          StsTokenExchangeRequest.newBuilder(
+                  "SECRET_SUBJECT_TOKEN",
+                  ExternalAccountCredentials.SubjectTokenTypes.JWT.toString())
+              .setActingParty(
+                  new ActingParty(
+                      "SECRET_ACTOR_TOKEN",
+                      ExternalAccountCredentials.SubjectTokenTypes.JWT.toString()))
+              .build();
+
+      StsRequestHandler stsRequestHandler =
+          StsRequestHandler.newBuilder(
+                  "https://sts.googleapis.com/v1/token",
+                  tokenRequest,
+                  transport.createRequestFactory())
+              .build();
+
+      stsRequestHandler.exchangeToken();
+
+      ILoggingEvent requestLog = testAppender.events.get(0);
+      assertEquals("Sending request for token exchange", requestLog.getMessage());
+      String requestPayload = null;
+      for (KeyValuePair kvp : requestLog.getKeyValuePairs()) {
+        if ("request.payload".equals(kvp.key)) {
+          requestPayload = (String) kvp.value;
+        }
+      }
+      assertNotNull(requestPayload, "Request payload should be logged at DEBUG level");
+      assertFalse(
+          requestPayload.contains("SECRET_ACTOR_TOKEN"),
+          "actor_token value should be masked, not logged as raw token");
+
+      ILoggingEvent payloadLog = testAppender.events.get(2);
+      assertEquals("Response payload for token exchange", payloadLog.getMessage());
+      boolean foundSessionKey = false;
+      for (KeyValuePair kvp : payloadLog.getKeyValuePairs()) {
+        if ("access_boundary_session_key".equals(kvp.key)) {
+          foundSessionKey = true;
+          assertNotEquals(
+              transport.getAccessBoundarySessionKey(),
+              kvp.value,
+              "access_boundary_session_key value should be masked, not logged as raw key material");
+          assertEquals(
+              64,
+              ((String) kvp.value).length(),
+              "access_boundary_session_key should be masked as a SHA-256 hash (64 hex chars)");
+        }
+      }
+      assertTrue(foundSessionKey, "Expected access_boundary_session_key in response payload logs");
+    } finally {
+      logbackLogger.setLevel(previousLevel);
+      testAppender.stop();
+    }
+  }
+
+  @Test
+  void userAuthorizer_getCredentialsFromCode_masksAuthorizationCodeAndCodeVerifier()
+      throws IOException {
+    Logger logger = LoggerFactory.getLogger(UserAuthorizer.class);
+    ch.qos.logback.classic.Logger logbackLogger = (ch.qos.logback.classic.Logger) logger;
+    ch.qos.logback.classic.Level previousLevel = logbackLogger.getLevel();
+    logbackLogger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+
+    TestAppender testAppender = new TestAppender();
+    testAppender.start();
+    logbackLogger.addAppender(testAppender);
+
+    try {
+      String authorizationCode = "SECRET_AUTHORIZATION_CODE";
+      String codeVerifier = "SECRET_CODE_VERIFIER";
+      PKCEProvider pkceProvider =
+          new PKCEProvider() {
+            @Override
+            public String getCodeChallenge() {
+              return "codeChallenge";
+            }
+
+            @Override
+            public String getCodeChallengeMethod() {
+              return "S256";
+            }
+
+            @Override
+            public String getCodeVerifier() {
+              return codeVerifier;
+            }
+          };
+
+      MockTokenServerTransportFactory transportFactory = new MockTokenServerTransportFactory();
+      transportFactory.transport.addClient(CLIENT_ID, CLIENT_SECRET);
+      transportFactory.transport.setPkceProvider(pkceProvider);
+      transportFactory.transport.addAuthorizationCode(
+          authorizationCode,
+          REFRESH_TOKEN,
+          ACCESS_TOKEN,
+          /* grantedScopes= */ "scope1 scope2",
+          /* additionalParameters= */ null);
+
+      UserAuthorizer authorizer =
+          UserAuthorizer.newBuilder()
+              .setClientId(ClientId.of(CLIENT_ID, CLIENT_SECRET))
+              .setScopes(Arrays.asList("scope1", "scope2"))
+              .setPKCEProvider(pkceProvider)
+              .setHttpTransportFactory(transportFactory)
+              .build();
+
+      authorizer.getCredentialsFromCode(authorizationCode, URI.create("http://example.com/foo"));
+
+      ILoggingEvent requestLog = testAppender.events.get(0);
+      assertEquals("Sending request to exchange code for tokens", requestLog.getMessage());
+      String requestPayload = null;
+      for (KeyValuePair kvp : requestLog.getKeyValuePairs()) {
+        if ("request.payload".equals(kvp.key)) {
+          requestPayload = (String) kvp.value;
+        }
+      }
+      assertNotNull(requestPayload, "Request payload should be logged at DEBUG level");
+      assertFalse(
+          requestPayload.contains(authorizationCode),
+          "code value should be masked, not logged as the raw authorization code");
+      assertFalse(
+          requestPayload.contains(codeVerifier),
+          "code_verifier value should be masked, not logged as the raw PKCE verifier");
     } finally {
       logbackLogger.setLevel(previousLevel);
       testAppender.stop();
